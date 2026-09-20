@@ -1,0 +1,133 @@
+import { findByProps, findByStoreName } from "@metro";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Platform, Pressable } from "react-native";
+
+import type * as t from "./types";
+
+export function createDrawerMotion(Gesture: t.NativeGestureModule["Gesture"]) {
+    const panels: t.DiscordPanelsConfig = findByProps("DEFAULT_PANELS_ANIMATION_CONFIG", "ANDROID_PANELS_ANIMATION_CONFIG");
+    const accessibility: t.DrawerAccessibilityStore = findByStoreName("AccessibilityStore");
+    const config = Platform.OS === "android" ? panels.ANDROID_PANELS_ANIMATION_CONFIG : panels.DEFAULT_PANELS_ANIMATION_CONFIG;
+
+    if (!config || typeof panels.isTimingConfig !== "function" || typeof Gesture?.Pan !== "function"
+        || typeof accessibility?.useReducedMotion !== "boolean") {
+        throw new Error("ServerDrawer: native panel animations are unavailable");
+    }
+
+    const animate = (value: Animated.Value, next: number, open: boolean, velocity = 0, fling = false, complete?: Animated.EndCallback) => {
+        const openAnimation = fling ? config.swipeSidePanelOpen : config.nonSwipeSidePanelOpen;
+        const closeAnimation = fling ? config.swipeSidePanelClose : config.nonSwipeSidePanelClose;
+        const animation = open ? openAnimation : closeAnimation;
+
+        if (accessibility.useReducedMotion) {
+            value.setValue(next);
+            complete?.({ finished: true });
+            return;
+        }
+
+        if (panels.isTimingConfig(animation)) {
+            const easing = typeof animation.easing === "object" ? animation.easing.factory() : animation.easing;
+            Animated.timing(value, { ...animation, easing, toValue: next, useNativeDriver: true }).start(complete);
+        } else {
+            Animated.spring(value, { ...animation, velocity, toValue: next, useNativeDriver: true }).start(complete);
+        }
+    };
+
+    function useDrawerMotion(expanded: boolean, minimum: number, maximum: number, listAtTop: boolean,
+        dragging: boolean, onOpen: (open: boolean) => void) {
+        const distance = maximum - minimum;
+        const [translate] = useState(() => new Animated.Value(expanded ? 0 : distance));
+        const position = useRef(expanded ? 0 : distance);
+        const target = useRef(position.current);
+        const origin = useRef(0);
+        const callbacks = useRef(onOpen);
+        callbacks.current = onOpen;
+
+        const settle = (open: boolean, velocity = 0, fling = false) => {
+            target.current = open ? 0 : distance;
+            animate(translate, target.current, open, velocity, fling);
+        };
+
+        useEffect(() => {
+            const listener = translate.addListener(({ value }) => { position.current = value; });
+
+            return () => { translate.stopAnimation(); translate.removeListener(listener); };
+        }, [translate]);
+
+        useEffect(() => {
+            if (target.current !== (expanded ? 0 : distance)) settle(expanded);
+        }, [expanded, distance]);
+
+        const gestures = useMemo(() => {
+            const configure = () => Gesture.Pan().runOnJS(true).shouldCancelWhenOutside(false)
+                .enabled(!dragging && (!expanded || listAtTop))
+                .activeOffsetY(expanded ? config.touchSlopForPanGesture : -config.touchSlopForPanGesture)
+                .failOffsetY(expanded ? -config.touchSlopForPanGesture : config.touchSlopForPanGesture)
+                .failOffsetX([-config.touchSlopForPanGesture, config.touchSlopForPanGesture])
+                .onStart(event => {
+                    translate.stopAnimation();
+                    origin.current = position.current - event.translationY;
+                })
+                .onUpdate(event => {
+                    position.current = Math.max(0, Math.min(distance, origin.current + event.translationY));
+                    translate.setValue(position.current);
+                })
+                .onEnd(event => {
+                    const fling = Math.abs(event.velocityY) > config.minFlingVelocityX;
+                    const open = fling ? event.velocityY < 0 : position.current < distance / 2;
+                    settle(open, event.velocityY, fling);
+                    callbacks.current(open);
+                })
+                .onFinalize((_event, success) => {
+                    if (!success) settle(target.current === 0);
+                });
+
+            return { gesture: configure(), overlayGesture: configure() };
+        }, [expanded, distance, listAtTop, dragging]);
+
+        return { ...gestures, panelStyle: { transform: [{ translateY: translate }] },
+            compactStyle: { opacity: translate.interpolate({ inputRange: [0, distance], outputRange: [0, 1], extrapolate: "clamp" }) },
+            expandedStyle: { opacity: translate.interpolate({ inputRange: [0, distance], outputRange: [1, 0], extrapolate: "clamp" }) } };
+    }
+
+    function useFolderPageMotion(folderId: string | undefined) {
+        const [progress] = useState(() => new Animated.Value(1));
+        const previous = useRef(folderId);
+
+        useEffect(() => {
+            if (previous.current === folderId) return;
+            previous.current = folderId;
+            progress.setValue(0);
+            animate(progress, 1, !!folderId);
+
+            return () => progress.stopAnimation();
+        }, [folderId]);
+
+        return { opacity: progress, transform: [{ translateY: progress.interpolate({
+            inputRange: [0, 1], outputRange: [folderId ? 24 : -24, 0], extrapolate: "clamp"
+        }) }] };
+    }
+
+    function useFolderOverlayMotion(folderId: string | undefined) {
+        const [retainedId, setRetainedId] = useState(folderId);
+        const [progress] = useState(() => new Animated.Value(0));
+
+        useEffect(() => {
+            let cancelled = false;
+            if (folderId) setRetainedId(folderId);
+            animate(progress, folderId ? 1 : 0, !!folderId, 0, false, ({ finished }) => {
+                if (finished && !cancelled && !folderId) setRetainedId(undefined);
+            });
+
+            return () => { cancelled = true; progress.stopAnimation(); };
+        }, [folderId]);
+
+        return { folderId: folderId ?? retainedId, backdropStyle: { opacity: progress },
+            panelStyle: { transform: [{ translateY: progress.interpolate({
+                inputRange: [0, 1], outputRange: [24, 0], extrapolate: "clamp"
+            }) }] } };
+    }
+
+    return { AnimatedView: Animated.View, AnimatedPressable: Animated.createAnimatedComponent(Pressable),
+        useDrawerMotion, useFolderPageMotion, useFolderOverlayMotion };
+}

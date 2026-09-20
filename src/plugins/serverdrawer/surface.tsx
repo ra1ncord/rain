@@ -8,10 +8,11 @@ import { ContextMenu, contextMenu, FlashList } from "@metro/common/components";
 import { ChannelStore, GuildReadStateStore, GuildStore, PrivateChannelSortStore, ReadStateStore, SelectedChannelStore, SelectedGuildStore, SortedGuildStore, UserGuildSettingsStore, UserStore } from "@metro/common/stores";
 import chroma from "chroma-js";
 import { chunk, clamp } from "es-toolkit";
-import { Fragment, type RefObject, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import * as Native from "react-native";
 
 import { reportActionFailure } from "./index";
+import { createDrawerMotion } from "./motion";
 import type * as t from "./types";
 
 export const { useStore } = createPluginStore<t.ServerDrawerPreferences>("serverdrawer", { dmOrder: [], layout: "grid" });
@@ -36,7 +37,17 @@ const ICON_SIZE = 52;
 const ITEM_WIDTH = ICON_SIZE + 12;
 const ITEM_GAP = 12;
 const SIDE_PADDING = 16;
-const YOU_BAR_JOIN_DEPTH = 24;
+
+export const FLOATING_YOU_BAR = Native.Platform.OS === "ios";
+const YOU_BAR_JOIN_DEPTH = FLOATING_YOU_BAR ? 0 : 24;
+
+const FLOATING_PANEL_STYLE: Native.ViewStyle | undefined = FLOATING_YOU_BAR ? { borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24, borderBottomWidth: BORDER_WIDTH,
+    boxShadow: `0px -6px 24px ${chroma(rawColors.BLACK).alpha(0.28).css()}` } : undefined;
+
+const FLOATING_FOLDER_STYLE: Native.ViewStyle | undefined = FLOATING_YOU_BAR
+    ? { boxShadow: `0px 12px 32px ${chroma(rawColors.BLACK).alpha(0.4).css()}` } : undefined;
+
 const LONG_PRESS_MS = 500;
 const SWIPE_DISTANCE = 12;
 const CENTER = { alignItems: "center", justifyContent: "center" } as const;
@@ -87,10 +98,8 @@ const useStyles = createStyles({
     drawerPanel: { backgroundColor: semanticColors.BACKGROUND_BASE_LOWEST, borderColor: semanticColors.BORDER_SUBTLE,
         borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: BORDER_WIDTH, borderBottomWidth: 0,
         elevation: 0, overflow: "hidden", position: "absolute", zIndex: 0 },
-    compactFace: { position: "absolute", top: 16, left: 0, right: 0, backgroundColor: semanticColors.BACKGROUND_BASE_LOWEST,
-        backfaceVisibility: "hidden", zIndex: 2, transformOrigin: "center top" },
-    expandedFace: { position: "absolute", left: 0, right: 0, backgroundColor: semanticColors.BACKGROUND_BASE_LOWEST,
-        backfaceVisibility: "hidden", zIndex: 1, transformOrigin: "center top" },
+    compactFace: { backgroundColor: semanticColors.BACKGROUND_BASE_LOWEST, position: "absolute", top: 16, left: 0, right: 0, zIndex: 2 },
+    expandedFace: { backgroundColor: semanticColors.BACKGROUND_BASE_LOWEST, position: "absolute", left: 0, right: 0, top: 16, zIndex: 1 },
 });
 
 function getDrawerGeometry(width: number, height: number, layout: t.DrawerLayout) {
@@ -277,6 +286,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
     const { useSafeAreaInsets } = findByProps("useSafeAreaInsets");
     const { useNavigatorBackPressHandler } = findByProps("useNavigatorBackPressHandler");
     const { Gesture, GestureDetector }: t.NativeGestureModule = findByProps("Gesture", "GestureDetector");
+    const { AnimatedView, AnimatedPressable, useDrawerMotion, useFolderPageMotion, useFolderOverlayMotion } = createDrawerMotion(Gesture);
     const { Image, Pressable, ScrollView, Text, View, TextInput } = Native;
 
     function DragTarget(properties: t.DragTargetProps) {
@@ -292,6 +302,18 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         return <GestureDetector gesture={gesture}>
             <View collapsable={false} style={properties.offset ? { transform: [{ translateY: properties.offset }] } : undefined}>{properties.children}</View>
         </GestureDetector>;
+    }
+
+    function Badge({ state, compact }: t.BadgeProps) {
+        const styles = useStyles();
+
+        if (state.mentionCount) return <View style={[styles.mentionBadge,
+            { bottom: compact ? -3 : -4, minHeight: compact ? 18 : 20, minWidth: compact ? 18 : 20, right: compact ? -4 : -5 }]}>
+            <Text style={{ color: rawColors.WHITE, fontSize: compact ? 9 : 10, fontWeight: "800" }}>{state.mentionCount > 99 ? "99+" : state.mentionCount}</Text>
+        </View>;
+
+        return state.unread ? <View style={[styles.unreadBadge,
+            { bottom: compact ? -2 : -3, height: compact ? 13 : 14, right: compact ? -2 : -3, width: compact ? 13 : 14 }]} /> : null;
     }
 
     function Artwork({ item, size, badged, compact, selected }: t.ArtworkProps) {
@@ -313,11 +335,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
                 <Text numberOfLines={1} style={{ color: item.kind ? rawColors.WHITE : foreground,
                     fontSize: Math.max(10, Math.round(size * 0.34)), fontWeight: "700" }}>{initials(item.name)}</Text>}
             {selected ? <View pointerEvents="none" style={[styles.compactSelection, { borderRadius: size / 3 + 3 }]} /> : null}
-            {badged && (item.mentionCount ? <View style={[styles.mentionBadge,
-                { bottom: compact ? -3 : -4, minHeight: compact ? 18 : 20, minWidth: compact ? 18 : 20, right: compact ? -4 : -5 }]}>
-                <Text style={{ color: rawColors.WHITE, fontSize: compact ? 9 : 10, fontWeight: "800" }}>{item.mentionCount > 99 ? "99+" : item.mentionCount}</Text>
-            </View> : item.unread ? <View style={[styles.unreadBadge,
-                { bottom: compact ? -2 : -3, height: compact ? 13 : 14, right: compact ? -2 : -3, width: compact ? 13 : 14 }]} /> : null)}
+            {badged ? <Badge state={item} compact={compact} /> : null}
         </View>;
     }
 
@@ -407,7 +425,11 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         const directMessages = useMemo(() => orderedDms(snapshot.directMessages, stored.dmOrder),
             [snapshot.directMessages, stored.dmOrder]);
 
-        return { ...snapshot, layout, directMessages };
+        const directMessageBadge = useMemo(() => directMessages.reduce<t.BadgeState>((total, channel) => ({
+            mentionCount: total.mentionCount + channel.mentionCount, unread: total.unread || channel.unread,
+        }), { mentionCount: 0, unread: false }), [directMessages]);
+
+        return { ...snapshot, layout, directMessages, directMessageBadge };
     }
 
     function useReorder(directMessages: readonly t.DirectMessage[], previewTransform: (point: t.DragPoint) => Native.ViewStyle["transform"]) {
@@ -510,67 +532,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
             handlers: { onMove: move, onCancel: cancel, onDrop: (point: t.DragPoint) => { move(point); finish(true); } } };
     }
 
-    function useDrawerMotion(expanded: boolean, minimum: number, maximum: number, scroll: RefObject<number>,
-        reorder: RefObject<t.ReorderState | undefined>, onOpen: (open: boolean) => void) {
-        const [height, setHeight] = useState<number>();
-        const origin = useRef({ height: 0, y: 0, lastMove: 0, rejected: false });
-        const cancel = () => setHeight(undefined);
-        const move = (event: Native.GestureResponderEvent) => {
-            origin.current.lastMove = Date.now();
-            setHeight(clamp(origin.current.height - event.nativeEvent.pageY + origin.current.y, minimum, maximum));
-        };
-        const callbacks = useRef<Native.PanResponderCallbacks>({}).current;
-        // PanResponder reads this same config object for every event.
-        Object.assign(callbacks, {
-            onStartShouldSetPanResponderCapture: () => { origin.current.rejected = false; return false; },
-            onMoveShouldSetPanResponderCapture: (event, { dx, dy }) => {
-                if (Math.abs(dx) > SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy)
-                    || Math.abs(dy) > SWIPE_DISTANCE && (expanded ? dy < 0 || scroll.current > 0 : dy > 0)) origin.current.rejected = true;
-                if (origin.current.rejected || reorder.current || Math.abs(dy) <= SWIPE_DISTANCE) return false;
-                origin.current.height = expanded ? maximum : minimum;
-                origin.current.y = event.nativeEvent.pageY - dy;
-
-                return true;
-            },
-            onPanResponderGrant: move,
-            onPanResponderMove: move,
-            onPanResponderRelease: (event, { vy }) => {
-                const distance = event.nativeEvent.pageY - origin.current.y;
-                const velocity = Date.now() - origin.current.lastMove <= 120 ? vy * 1000 : 0;
-                const commit = Math.abs(distance) >= 24
-                    || Math.abs(distance) >= SWIPE_DISTANCE && Math.sign(distance) * velocity >= 200;
-                onOpen(commit ? distance < 0 : expanded);
-            },
-            onPanResponderTerminate: cancel,
-        } satisfies Native.PanResponderCallbacks);
-        const [pan] = useState(() => Native.PanResponder.create(callbacks));
-
-        const currentHeight = height ?? (expanded ? maximum : minimum);
-        const reveal = clamp((currentHeight - minimum) / 120, 0, 1);
-        const [rollProgress, setRollProgress] = useState(reveal);
-
-        useEffect(() => {
-            if (height !== undefined) return setRollProgress(reveal);
-            const value = new Native.Animated.Value(rollProgress);
-            value.addListener(({ value }) => setRollProgress(value));
-            const animation = Native.Animated.timing(value, { toValue: reveal, duration: 180,
-                easing: Native.Easing.out(Native.Easing.cubic), useNativeDriver: false });
-            animation.start();
-
-            return () => { animation.stop(); value.removeAllListeners(); };
-        }, [reveal]);
-
-        const roll = height !== undefined ? reveal : rollProgress;
-        const compactFaceHeight = minimum + DOCK_REST_OFFSET - 16;
-        const rollAngle = roll * Math.PI / 2;
-        const rollSeam = compactFaceHeight * Math.cos(rollAngle) / (1 + compactFaceHeight * Math.sin(rollAngle) / 900);
-
-        return { height: currentHeight, visible: expanded || reveal > 0.5, cancel, handlers: pan.panHandlers,
-            compactStyle: { height: compactFaceHeight, opacity: roll < 1 ? 1 : 0, transform: [{ perspective: 900 }, { rotateX: `${-90 * roll}deg` }] } satisfies Native.ViewStyle,
-            expandedStyle: { top: 16 + rollSeam, height: roll < 1 ? compactFaceHeight : maximum - 16, opacity: roll > 0 ? 1 : 0, transform: [{ perspective: 900 }, { rotateX: `${90 * (1 - roll)}deg` }] } satisfies Native.ViewStyle };
-    }
-
-    function FolderOverlay({ folder, width, height, closeFolder, renderItem, handlers }: t.FolderOverlayProps) {
+    function FolderOverlay({ folder, width, height, closeFolder, renderItem, gesture, closing, backdropStyle, panelStyle }: t.FolderOverlayProps) {
         const styles = useStyles();
         const TEXT_DEFAULT: string = useToken(semanticColors.TEXT_DEFAULT);
         const TEXT_MUTED: string = useToken(semanticColors.TEXT_MUTED);
@@ -581,10 +543,11 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         const pages = chunk(folder.children, 3 * Math.max(1, Math.floor((folderHeight - 78) / 90)));
         const folderSize = clamp(width - 32, 240, 320);
 
-        return <Pressable accessibilityLabel="Close server folder" accessibilityRole="button" onAccessibilityEscape={closeFolder}
-            onPress={closeFolder} {...handlers} style={[styles.folderBackdrop, { backgroundColor: chroma(rawColors.BLACK).alpha(0.82).css() }]}>
-            <Pressable accessibilityLabel={folder.name ?? "Unnamed folder"} accessibilityRole="summary"
-                onPress={event => event.stopPropagation()} style={[styles.folderPanel, { height: folderHeight, width: folderSize }]}>
+        return <GestureDetector gesture={gesture}><AnimatedPressable accessibilityLabel="Close server folder" accessibilityRole="button"
+            collapsable={false} pointerEvents={closing ? "none" : "auto"} onAccessibilityEscape={closeFolder} onPress={closeFolder}
+            style={[styles.folderBackdrop, backdropStyle, { backgroundColor: chroma(rawColors.BLACK).alpha(0.82).css() }]}>
+            <AnimatedPressable accessibilityLabel={folder.name ?? "Unnamed folder"} onPress={event => event.stopPropagation()}
+                accessibilityRole="summary" style={[styles.folderPanel, FLOATING_FOLDER_STYLE, panelStyle, { height: folderHeight, width: folderSize }]}>
                 <ScrollView horizontal pagingEnabled ref={folderPager} showsHorizontalScrollIndicator={false} style={{ height: folderHeight, width: folderSize }}
                     onMomentumScrollEnd={(event: Native.NativeSyntheticEvent<Native.NativeScrollEvent>) =>
                         setFolderPage(clamp(Math.round(event.nativeEvent.contentOffset.x / folderSize), 0, Math.max(0, pages.length - 1)))}>
@@ -599,8 +562,8 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
                             folderPager.current?.scrollTo({ animated: true, x: index * folderSize, y: 0 });
                         }} style={[styles.pageDot, { backgroundColor: index === folderPage ? TEXT_DEFAULT : TEXT_MUTED }]} />)}
                 </View> : null}
-            </Pressable>
-        </Pressable>;
+            </AnimatedPressable>
+        </AnimatedPressable></GestureDetector>;
     }
 
     return function ServerDrawerSurface({ bottomInset, onWidthChange }: t.ServerDrawerSurfaceProps) {
@@ -615,24 +578,26 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
 
         const [{ height: viewportHeight, width: viewportWidth }, setViewport] = useState<Pick<Native.LayoutRectangle, "width" | "height">>(() => Native.Dimensions.get("window"));
 
-        const scrollY = useRef(0);
+        const [listAtTop, setListAtTop] = useState(true);
         const data = useDrawerData();
         const { dockSpecs, drawerHeight, panelLeft, grid, columns, columnStep, previewWidth, previewTransform, columnOffset } =
             getDrawerGeometry(viewportWidth, viewportHeight - bottomInset - useSafeAreaInsets().top, data.layout);
 
+        const folderMotion = useFolderOverlayMotion(folderOverlayId);
+        const folderPageStyle = useFolderPageMotion(folderId);
         const drawerFolder = data.nodes.find((node): node is t.DrawerFolder => node.kind === "folder" && node.id === folderId);
-        const overlayFolder = data.nodes.find((node): node is t.DrawerFolder => node.kind === "folder" && node.id === folderOverlayId);
+        const overlayFolder = data.nodes.find((node): node is t.DrawerFolder => node.kind === "folder" && node.id === folderMotion.folderId);
         const visible = filteredItems(view === "servers" ? drawerFolder?.children ?? data.nodes : data.directMessages, filter, query);
         const drag = useReorder(data.directMessages, previewTransform);
         const active = drag.reorder.current;
-        const resize = useDrawerMotion(expanded, dockSpecs.dockHeight - DOCK_REST_OFFSET, drawerHeight, scrollY, drag.reorder, setDrawerOpen);
+        const resize = useDrawerMotion(expanded, dockSpecs.dockHeight - DOCK_REST_OFFSET, drawerHeight, listAtTop, !!active, setDrawerOpen);
 
         useEffect(() => {
             if (folderId && !drawerFolder) setUi({ folderId: undefined });
             if (folderOverlayId && !overlayFolder) setUi({ folderOverlayId: undefined });
         }, [drawerFolder, folderId, folderOverlayId, overlayFolder]);
 
-        useEffect(() => { scrollY.current = 0; }, [filter, folderId, data.layout, query]);
+        useEffect(() => { setListAtTop(true); }, [filter, folderId, data.layout, query]);
 
         // Discord owns focus, current-callback tracking and subscription cleanup.
         useNavigatorBackPressHandler(() => {
@@ -645,10 +610,8 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         });
 
         function setDrawerOpen(open: boolean, reset = true) {
-            controller.animateNext();
-            resize.cancel();
             setUi({ expanded: open, ...(!open && reset ? { folderId: undefined, query: "" } : {}) });
-            if (!open && reset) scrollY.current = 0;
+            if (!open && reset) setListAtTop(true);
         }
 
         const open = (operation: string, action: () => void | boolean, close = true) => {
@@ -658,7 +621,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
 
         const selectItem = (item: t.DrawerGuild | t.DirectMessage) => {
             if (item.kind) closeFolder();
-            open("open this item", () => item.kind ? controller.selectGuild(item.id) : controller.selectPrivateChannel(item.id), resize.visible);
+            open("open this item", () => item.kind ? controller.selectGuild(item.id) : controller.selectPrivateChannel(item.id), expanded);
         };
 
         const changeView = (next: t.DrawerView, open = false): void => {
@@ -692,71 +655,82 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
             if (layout.width > 0) onWidthChange(layout.width);
         }} pointerEvents="box-none" style={styles.drawerBackdrop}>
             {overlayFolder && <FolderOverlay key={overlayFolder.id} folder={overlayFolder} width={viewportWidth} height={viewportHeight - bottomInset}
-                closeFolder={closeFolder} renderItem={guild => renderItem(guild, true)} handlers={resize.handlers} />}
-            <View accessibilityLabel={resize.visible ? view === "servers" ? "All servers drawer" : "Direct messages drawer" : "Server dock"}
-                accessibilityViewIsModal={resize.visible} importantForAccessibility={resize.visible ? "yes" : "auto"} {...resize.handlers}
-                style={[styles.drawerPanel, { bottom: bottomInset - YOU_BAR_JOIN_DEPTH, height: resize.height + YOU_BAR_JOIN_DEPTH, left: panelLeft, width: dockSpecs.dockWidth }]}>
-                <View style={{ height: resize.height, overflow: "hidden" }}>
-                    <Pressable accessibilityRole="button" accessibilityState={{ expanded: resize.visible }}
-                        accessibilityActions={[{ label: resize.visible ? "Collapse" : "Expand", name: "activate" }]} accessibilityLabel={resize.visible ? "Collapse server drawer" : "Expand server drawer"}
-                        hitSlop={{ bottom: 14, left: 14, right: 14, top: 14 }}
-                        onAccessibilityAction={() => setDrawerOpen(!resize.visible)} onPress={() => setDrawerOpen(!resize.visible)} style={styles.handle}>
-                        <View style={styles.handleBar} />
-                    </Pressable>
-                    <View pointerEvents={expanded ? "none" : "auto"}
-                        accessibilityElementsHidden={resize.visible} importantForAccessibility={resize.visible ? "no-hide-descendants" : "auto"} style={[styles.compactFace, resize.compactStyle]}>
-                        <View style={[styles.dockRow, { height: dockSpecs.itemSize }]}>
-                            {Array.from({ length: dockSpecs.itemCountNoExtras }, (_, index) => {
-                                const node = data.nodes[index];
-                                if (!node || node.kind === "folder" && !node.children.length) return <View key={`spacer-${index}`}
-                                    accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: dockSpecs.itemSize, opacity: 0, width: dockSpecs.itemSize }} />;
+                closeFolder={closeFolder} renderItem={guild => renderItem(guild, true)} gesture={resize.overlayGesture}
+                closing={!folderOverlayId} backdropStyle={folderMotion.backdropStyle} panelStyle={folderMotion.panelStyle} />}
+            <View pointerEvents="box-none" style={{ position: "absolute", overflow: "hidden", bottom: bottomInset - YOU_BAR_JOIN_DEPTH,
+                height: drawerHeight + YOU_BAR_JOIN_DEPTH, left: panelLeft, width: dockSpecs.dockWidth }}>
+                <GestureDetector gesture={resize.gesture}><AnimatedView collapsable={false}
+                    accessibilityLabel={expanded ? view === "servers" ? "All servers drawer" : "Direct messages drawer" : "Server dock"}
+                    accessibilityViewIsModal={expanded} importantForAccessibility={expanded ? "yes" : "auto"}
+                    style={[styles.drawerPanel, FLOATING_PANEL_STYLE, { bottom: 0, height: drawerHeight + YOU_BAR_JOIN_DEPTH, width: dockSpecs.dockWidth }, resize.panelStyle]}>
+                    <View style={{ height: drawerHeight, overflow: "hidden" }}>
+                        <Pressable accessibilityRole="button" accessibilityState={{ expanded: expanded }}
+                            accessibilityActions={[{ label: expanded ? "Collapse" : "Expand", name: "activate" }]} accessibilityLabel={expanded ? "Collapse server drawer" : "Expand server drawer"}
+                            hitSlop={{ bottom: 14, left: 14, right: 14, top: 14 }}
+                            onAccessibilityAction={() => setDrawerOpen(!expanded)} onPress={() => setDrawerOpen(!expanded)} style={styles.handle}>
+                            <View style={styles.handleBar} />
+                        </Pressable>
+                        <AnimatedView pointerEvents={expanded ? "none" : "auto"}
+                            accessibilityElementsHidden={expanded} importantForAccessibility={expanded ? "no-hide-descendants" : "auto"} style={[styles.compactFace, resize.compactStyle]}>
+                            <View style={[styles.dockRow, { height: dockSpecs.itemSize }]}>
+                                {Array.from({ length: dockSpecs.itemCountNoExtras }, (_, index) => {
+                                    const node = data.nodes[index];
+                                    if (!node || node.kind === "folder" && !node.children.length) return <View key={`spacer-${index}`}
+                                        accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: dockSpecs.itemSize, opacity: 0, width: dockSpecs.itemSize }} />;
 
-                                return renderItem(node, false, dockSpecs.itemSize);
-                            })}
-                            <View style={[styles.dockDivider, { height: Math.round(dockSpecs.itemSize * 0.7) }]} />
-                            <Pressable accessibilityRole="button" accessibilityLabel="Direct Messages" onPress={() => changeView("dms", true)}
-                                style={[styles.dmButton, { height: dockSpecs.itemSize, width: dockSpecs.itemSize }]}>
-                                <Icon name="ChatIcon" color={TEXT_DEFAULT} />
-                            </Pressable>
-                            <Icon label="View all servers" onPress={() => setDrawerOpen(true)} name="GridSquareIcon" color={TEXT_DEFAULT}
-                                buttonSize={dockSpecs.itemSize} size={Math.max(10, Math.floor((dockSpecs.itemSize * 0.8 - 5) / 2)) * 2 + 5} />
-                        </View>
-                    </View>
-                    <View pointerEvents={expanded ? "auto" : "none"}
-                        accessibilityElementsHidden={!resize.visible} importantForAccessibility={resize.visible ? "auto" : "no-hide-descendants"} style={[styles.expandedFace, resize.expandedStyle]}>
-                        <View style={{ height: drawerHeight - 16 }}>
-                            <View style={styles.header}>
-                                {drawerFolder ? <Fragment>
-                                    <Icon label="Back to all servers" onPress={() => setUi({ folderId: undefined })} name="ArrowSmallLeftIcon" color={TEXT_DEFAULT} size={30} />
-                                    <FolderTitle key={drawerFolder.id} folder={drawerFolder} style={{ flex: 1, paddingVertical: 8 }} />
-                                </Fragment> : <Tabs options={[["servers", "Servers"], ["dms", "Direct Messages"]]} value={view} onChange={changeView} />}
-                                <Icon label={`Switch to ${grid ? "list" : "grid"} view`} onPress={() => useStore.getState().updateSettings({ layout: grid ? "list" : "grid" })}
-                                    name={grid ? "ListViewIcon" : "GridSquareIcon"} color={TEXT_MUTED} />
-                                <Icon label={view === "servers" ? "Create a server" : "Start a direct message"}
-                                    onPress={() => open("open creation", view === "servers" ? controller.openCreateGuild : controller.openCreateDm)} name="PlusLargeIcon" color={TEXT_MUTED} />
+                                    return renderItem(node, false, dockSpecs.itemSize);
+                                })}
+                                <View style={[styles.dockDivider, { height: Math.round(dockSpecs.itemSize * 0.7) }]} />
+                                <Pressable accessibilityRole="button" onPress={() => changeView("dms", true)}
+                                    accessibilityLabel={`Direct Messages${data.directMessageBadge.mentionCount > 0 ? `, ${data.directMessageBadge.mentionCount} mentions`
+                                        : data.directMessageBadge.unread ? ", unread" : ""}`}
+                                    style={[styles.dmButton, { height: dockSpecs.itemSize, width: dockSpecs.itemSize }]}>
+                                    <Icon name="ChatIcon" color={TEXT_DEFAULT} />
+                                    <Badge state={data.directMessageBadge} compact />
+                                </Pressable>
+                                <Icon label="View all servers" onPress={() => setDrawerOpen(true)} name="GridSquareIcon" color={TEXT_DEFAULT}
+                                    buttonSize={dockSpecs.itemSize} size={Math.max(10, Math.floor((dockSpecs.itemSize * 0.8 - 5) / 2)) * 2 + 5} />
                             </View>
-                            <View style={styles.searchRow}>
-                                <TextInput accessibilityLabel={`Search ${viewLabel}`} placeholder={`Search ${viewLabel}`} placeholderTextColor={TEXT_MUTED}
-                                    value={query} onChangeText={value => setUi({ query: value })} returnKeyType="search" style={styles.searchInput} />
-                                <Tabs<"all" | "unread"> filter value={filter} onChange={value => setUi({ filter: value })}
-                                    options={[["all", "All", `All ${viewLabel}`], ["unread", "Unreads", `Unread ${viewLabel}`]]} />
-                            </View>
-                            <FlashList data={visible} numColumns={columns} ListEmptyComponent={<View style={styles.emptyContainer}>
-                                <Text style={styles.emptyText}>{query.trim() ? `No ${viewLabel} match your search`
-                                    : filter === "unread" ? "You're all caught up" : `No ${viewLabel} to show`}</Text>
-                            </View>}
-                            contentContainerStyle={{ paddingBottom: 40, paddingHorizontal: grid ? SIDE_PADDING : 10, paddingTop: grid ? 14 : 10 }}
-                            key={`${view}-${data.layout}-${columns}-${folderId ?? "root"}`} maintainVisibleContentPosition={{ disabled: true }}
-                            getItemType={(item: t.DrawerItem) => item.kind ?? "dm"} keyExtractor={(item: t.DrawerItem) => `${view}:${item.id}`}
-                            onScroll={(event: Native.NativeSyntheticEvent<Native.NativeScrollEvent>) => { scrollY.current = Math.max(0, event.nativeEvent.contentOffset.y); }}
-                            renderItem={({ item, index }: Pick<Native.ListRenderItemInfo<t.DrawerItem>, "item" | "index">) => <View style={{
-                                marginLeft: index % columns * columnOffset, width: grid ? ITEM_WIDTH : "100%",
-                                paddingBottom: Math.floor(index / columns) < Math.floor((visible.length - 1) / columns) ? grid ? ITEM_GAP : 4 : 0,
-                            }}>{renderItem(item)}</View>}
-                            scrollEventThrottle={16} scrollEnabled={!active} showsVerticalScrollIndicator={false} style={{ flex: 1 }} />
-                        </View>
+                        </AnimatedView>
+                        <AnimatedView pointerEvents={expanded ? "auto" : "none"}
+                            accessibilityElementsHidden={!expanded} importantForAccessibility={expanded ? "auto" : "no-hide-descendants"} style={[styles.expandedFace, resize.expandedStyle]}>
+                            <AnimatedView style={[{ height: drawerHeight - 16 }, folderPageStyle]}>
+                                <View style={styles.header}>
+                                    {drawerFolder ? <Fragment>
+                                        <Icon label="Back to all servers" onPress={() => setUi({ folderId: undefined })} name="ArrowSmallLeftIcon" color={TEXT_DEFAULT} size={30} />
+                                        <FolderTitle key={drawerFolder.id} folder={drawerFolder} style={{ flex: 1, paddingVertical: 8 }} />
+                                    </Fragment> : <Tabs options={[["servers", "Servers"], ["dms", "Direct Messages"]]} value={view} onChange={changeView} />}
+                                    <Icon label={`Switch to ${grid ? "list" : "grid"} view`} onPress={() => useStore.getState().updateSettings({ layout: grid ? "list" : "grid" })}
+                                        name={grid ? "ListViewIcon" : "GridSquareIcon"} color={TEXT_MUTED} />
+                                    <Icon label={view === "servers" ? "Create a server" : "Start a direct message"}
+                                        onPress={() => open("open creation", view === "servers" ? controller.openCreateGuild : controller.openCreateDm)} name="PlusLargeIcon" color={TEXT_MUTED} />
+                                </View>
+                                <View style={styles.searchRow}>
+                                    <TextInput accessibilityLabel={`Search ${viewLabel}`} placeholder={`Search ${viewLabel}`} placeholderTextColor={TEXT_MUTED}
+                                        value={query} onChangeText={value => setUi({ query: value })} returnKeyType="search" style={styles.searchInput} />
+                                    <Tabs<"all" | "unread"> filter value={filter} onChange={value => setUi({ filter: value })}
+                                        options={[["all", "All", `All ${viewLabel}`], ["unread", "Unreads", `Unread ${viewLabel}`]]} />
+                                </View>
+                                <FlashList data={visible} numColumns={columns} ListEmptyComponent={<View style={styles.emptyContainer}>
+                                    <Text style={styles.emptyText}>{query.trim() ? `No ${viewLabel} match your search`
+                                        : filter === "unread" ? "You're all caught up" : `No ${viewLabel} to show`}</Text>
+                                </View>}
+                                contentContainerStyle={{ paddingBottom: 40, paddingHorizontal: grid ? SIDE_PADDING : 10, paddingTop: grid ? 14 : 10 }}
+                                key={`${view}-${data.layout}-${columns}-${folderId ?? "root"}`} maintainVisibleContentPosition={{ disabled: true }}
+                                getItemType={(item: t.DrawerItem) => item.kind ?? "dm"} keyExtractor={(item: t.DrawerItem) => `${view}:${item.id}`}
+                                onScroll={({ nativeEvent: { contentOffset } }: Native.NativeSyntheticEvent<Native.NativeScrollEvent>) => {
+                                    const atTop = contentOffset.y <= 0;
+                                    setListAtTop(previous => previous === atTop ? previous : atTop);
+                                }}
+                                renderItem={({ item, index }: Pick<Native.ListRenderItemInfo<t.DrawerItem>, "item" | "index">) => <View style={{
+                                    marginLeft: index % columns * columnOffset, width: grid ? ITEM_WIDTH : "100%",
+                                    paddingBottom: Math.floor(index / columns) < Math.floor((visible.length - 1) / columns) ? grid ? ITEM_GAP : 4 : 0,
+                                }}>{renderItem(item)}</View>}
+                                scrollEventThrottle={16} scrollEnabled={!active} showsVerticalScrollIndicator={false} style={{ flex: 1 }} />
+                            </AnimatedView>
+                        </AnimatedView>
                     </View>
-                </View>
+                </AnimatedView></GestureDetector>
             </View>
             {active ? <View accessibilityLabel={`Dragging ${active.source.name ?? "Folder"}`} accessibilityRole="summary" pointerEvents="none" ref={drag.previewRef}
                 style={[styles.dragPreview, { left: grid ? 0 : panelLeft + 10, transform: previewTransform(active.point), width: previewWidth }]}>

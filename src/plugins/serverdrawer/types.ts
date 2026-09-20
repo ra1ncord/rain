@@ -1,6 +1,6 @@
 import type { ContextMenu } from "@metro/common/components";
 import type { ComponentProps, ComponentType, ReactElement, ReactNode } from "react";
-import type { LayoutRectangle, StyleProp, ViewProps, ViewStyle } from "react-native";
+import type { Animated, LayoutRectangle, StyleProp, ViewProps, ViewStyle } from "react-native";
 
 export interface BadgeState { readonly mentionCount: number; readonly unread: boolean }
 
@@ -42,8 +42,10 @@ export interface NativeGestureModule { Gesture: { Pan(): NativePanGesture }; Ges
 
 export interface NativePanGesture {
     activateAfterLongPress(duration: number): this; shouldCancelWhenOutside(cancel: boolean): this; runOnJS(enabled: boolean): this;
+    activeOffsetY(offset: number): this; enabled(enabled: boolean): this;
+    failOffsetX(offset: readonly [number, number]): this; failOffsetY(offset: number): this;
     onStart(callback: (event: NativePanEvent) => void): this; onUpdate(callback: (event: NativePanEvent) => void): this;
-    onEnd(callback: (event: NativePanEvent, success: boolean) => void): this; onFinalize(callback: () => void): this;
+    onEnd(callback: (event: NativePanEvent, success: boolean) => void): this; onFinalize(callback: (event: NativePanEvent, success: boolean) => void): this;
 }
 
 export interface NativeGuildFolder { folderId?: string | number; folderName?: string; folderColor?: number; guildIds: string[] }
@@ -81,6 +83,8 @@ export interface ItemProps {
 
 export interface ArtworkProps { item: DrawerItem; size: number; badged?: boolean; compact?: boolean; selected?: boolean }
 
+export interface BadgeProps { state: BadgeState; compact?: boolean }
+
 export interface FolderTitleProps { folder: DrawerFolder; style: StyleProp<ViewStyle> }
 
 export interface ElementProps { element: PanelElement }
@@ -91,11 +95,31 @@ export interface ReorderGeometry { columns: number; columnStep: number; layout: 
 
 export interface DrawerState { expanded: boolean; view: DrawerView; filter: "all" | "unread"; query: string; folderId?: string; folderOverlayId?: string; }
 
-export interface NativePanEvent { absoluteX: number; absoluteY: number }
+export interface NativePanEvent { absoluteX: number; absoluteY: number; translationY: number; velocityY: number }
 
 export type NativePanel = ReactElement<{ children: [ReactNode, ReactElement<ViewProps>, ReactNode?] }>;
 
 export interface FolderOverlayProps {
     folder: DrawerFolder; width: number; height: number; closeFolder(): void;
-    renderItem(guild: DrawerGuild): ReactNode; handlers: ViewProps;
+    renderItem(guild: DrawerGuild): ReactNode; gesture: NativePanGesture; closing: boolean;
+    backdropStyle: Animated.WithAnimatedObject<ViewStyle>; panelStyle: Animated.WithAnimatedObject<ViewStyle>;
+}
+
+export interface DrawerAccessibilityStore { readonly useReducedMotion: boolean }
+
+export type PanelTiming = Omit<Animated.TimingAnimationConfig, "toValue" | "useNativeDriver" | "easing"> & {
+    easing?: ((value: number) => number) | { factory(): (value: number) => number };
+};
+
+export type PanelAnimation = PanelTiming | Omit<Animated.SpringAnimationConfig, "toValue" | "useNativeDriver">;
+
+export interface PanelAnimations {
+    swipeSidePanelOpen: PanelAnimation; swipeSidePanelClose: PanelAnimation;
+    nonSwipeSidePanelOpen: PanelAnimation; nonSwipeSidePanelClose: PanelAnimation;
+    touchSlopForPanGesture: number; minFlingVelocityX: number;
+}
+
+export interface DiscordPanelsConfig {
+    DEFAULT_PANELS_ANIMATION_CONFIG: PanelAnimations; ANDROID_PANELS_ANIMATION_CONFIG: PanelAnimations;
+    isTimingConfig(config: PanelAnimation): config is PanelTiming;
 }
