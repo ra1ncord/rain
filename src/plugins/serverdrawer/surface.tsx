@@ -116,7 +116,7 @@ function getDrawerGeometry(width: number, height: number, layout: t.DrawerLayout
     return { dockSpecs, grid, columns, columnStep, previewWidth, previewTransform,
         // FlashList owns equal-width cells; offset their contents to preserve the drag column step.
         columnOffset: grid ? columnStep - (contentWidth - BORDER_WIDTH * 2) / columns : 0,
-        drawerHeight: clamp(height - 32, dockSpecs.dockHeight, 832), panelLeft: Math.max(0, Math.round((width - dockSpecs.dockWidth) / 2)) };
+        drawerHeight: Math.max(dockSpecs.dockHeight, height - 32), panelLeft: Math.max(0, Math.round((width - dockSpecs.dockWidth) / 2)) };
 }
 
 function Icon({ name, color, size = 24, label, onPress, buttonSize = 44 }: t.IconProps) {
