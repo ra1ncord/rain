@@ -64,7 +64,7 @@ export interface MenuItem { action(): unknown; label: string }
 
 export type NativeMenuAnchor = Parameters<ComponentProps<typeof ContextMenu>["children"]>[0];
 
-export interface GuildMenuProps { guild: DrawerGuild; children(props: NativeMenuAnchor): ReactNode }
+export interface GuildMenuProps { guild: DrawerNode; children(props: NativeMenuAnchor): ReactNode }
 
 export interface DragTargetProps {
     readonly children: ReactNode; readonly offset?: number;

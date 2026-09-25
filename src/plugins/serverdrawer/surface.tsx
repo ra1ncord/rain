@@ -255,8 +255,8 @@ export function createController() {
     };
 }
 
-export function createGuildMenu(signal: AbortSignal) {
-    const getItems = findByName("getGuildsBarGuildMenuItems");
+export function createGuildMenu(signal: AbortSignal, folder = false) {
+    const getItems = folder ? findByProps("getGuildFolderMenuItems")?.getGuildFolderMenuItems : findByName("getGuildsBarGuildMenuItems");
     if (typeof getItems !== "function") throw new Error("ServerDrawer: native guild menu is unavailable");
 
     return function GuildMenu({ guild, children }: t.GuildMenuProps) {
@@ -283,6 +283,7 @@ export function createGuildMenu(signal: AbortSignal) {
 
 export function createServerDrawerSurface(controller: ReturnType<typeof createController>, signal: AbortSignal) {
     const GuildMenu = createGuildMenu(signal);
+    const FolderMenu = createGuildMenu(signal, true);
     const { useSafeAreaInsets } = findByProps("useSafeAreaInsets");
     const { useNavigatorBackPressHandler } = findByProps("useNavigatorBackPressHandler");
     const { Gesture, GestureDetector }: t.NativeGestureModule = findByProps("Gesture", "GestureDetector");
@@ -645,7 +646,8 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
                             layout: inFolder ? "grid" : data.layout, rowStep: inFolder ? 90 : grid ? 82 + ITEM_GAP : 72 }, menu?.onLongPress)}>{content}</DragTarget>;
             };
 
-            return item.kind === "guild" ? <GuildMenu key={item.id} guild={item}>{render}</GuildMenu> : <Fragment key={item.id}>{render()}</Fragment>;
+            const Menu = item.kind === "folder" ? FolderMenu : GuildMenu;
+            return item.kind ? <Menu key={item.id} guild={item}>{render}</Menu> : <Fragment key={item.id}>{render()}</Fragment>;
         };
 
         const viewLabel = view === "servers" ? "servers" : "direct messages";
