@@ -331,7 +331,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         return <View style={{ ...CENTER, position: "relative", height: size, width: size, borderRadius: radius, backgroundColor: uri ? undefined : fill }}>
             {folder ? item.children.slice(0, 4).map((guild, index) => <View key={guild.id} style={{ [index % 2 ? "right" : "left"]: 6, [index < 2 ? "top" : "bottom"]: 6, position: "absolute" }}>
                 <Artwork item={guild} size={Math.floor(size * 0.34)} />
-            </View>) : uri ? <Image accessibilityIgnoresInvertColors resizeMode="cover" source={{ uri }}
+            </View>) : uri ? <Image accessibilityIgnoresInvertColors resizeMode="cover" source={typeof uri === "number" ? uri : { uri }}
                 style={{ borderRadius: radius, height: size, width: size }} /> :
                 <Text numberOfLines={1} style={{ color: item.kind ? rawColors.WHITE : foreground,
                     fontSize: Math.max(10, Math.round(size * 0.34)), fontWeight: "700" }}>{initials(item.name)}</Text>}
