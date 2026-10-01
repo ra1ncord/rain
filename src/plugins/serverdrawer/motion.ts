@@ -9,7 +9,7 @@ export function createDrawerMotion(Gesture: t.NativeGestureModule["Gesture"]) {
     const accessibility: t.DrawerAccessibilityStore = findByStoreName("AccessibilityStore");
     const config = Platform.OS === "android" ? panels.ANDROID_PANELS_ANIMATION_CONFIG : panels.DEFAULT_PANELS_ANIMATION_CONFIG;
 
-    if (!config || typeof panels.isTimingConfig !== "function" || typeof Gesture?.Pan !== "function"
+    if (!config || typeof panels.isTimingConfig !== "function" || typeof Gesture?.Pan !== "function" || typeof Gesture?.Race !== "function"
         || typeof accessibility?.useReducedMotion !== "boolean") {
         throw new Error("ServerDrawer: native panel animations are unavailable");
     }
@@ -20,6 +20,7 @@ export function createDrawerMotion(Gesture: t.NativeGestureModule["Gesture"]) {
         const animation = open ? openAnimation : closeAnimation;
 
         if (accessibility.useReducedMotion) {
+            value.stopAnimation();
             value.setValue(next);
             complete?.({ finished: true });
             return;
@@ -34,18 +35,23 @@ export function createDrawerMotion(Gesture: t.NativeGestureModule["Gesture"]) {
     };
 
     function useDrawerMotion(expanded: boolean, minimum: number, maximum: number, listAtTop: boolean,
-        dragging: boolean, onOpen: (open: boolean) => void) {
+        dragging: boolean, onOpen: (open: boolean) => void, onView?: (view: t.DrawerView) => void) {
         const distance = maximum - minimum;
         const [translate] = useState(() => new Animated.Value(expanded ? 0 : distance));
+        const [contentMounted, setContentMounted] = useState(expanded);
         const position = useRef(expanded ? 0 : distance);
         const target = useRef(position.current);
         const origin = useRef(0);
-        const callbacks = useRef(onOpen);
-        callbacks.current = onOpen;
+        const callbacks = useRef({ onOpen, onView });
+        callbacks.current = { onOpen, onView };
+        const canSwitch = expanded && !dragging && !!onView;
 
         const settle = (open: boolean, velocity = 0, fling = false) => {
             target.current = open ? 0 : distance;
-            animate(translate, target.current, open, velocity, fling);
+            if (open) setContentMounted(true);
+            animate(translate, target.current, open, velocity, fling, ({ finished }) => {
+                if (finished && target.current === distance) setContentMounted(false);
+            });
         };
 
         useEffect(() => {
@@ -66,6 +72,7 @@ export function createDrawerMotion(Gesture: t.NativeGestureModule["Gesture"]) {
                 .failOffsetX([-config.touchSlopForPanGesture, config.touchSlopForPanGesture])
                 .onStart(event => {
                     translate.stopAnimation();
+                    setContentMounted(true);
                     origin.current = position.current - event.translationY;
                 })
                 .onUpdate(event => {
@@ -76,16 +83,26 @@ export function createDrawerMotion(Gesture: t.NativeGestureModule["Gesture"]) {
                     const fling = Math.abs(event.velocityY) > config.minFlingVelocityX;
                     const open = fling ? event.velocityY < 0 : position.current < distance / 2;
                     settle(open, event.velocityY, fling);
-                    callbacks.current(open);
+                    callbacks.current.onOpen(open);
                 })
                 .onFinalize((_event, success) => {
                     if (!success) settle(target.current === 0);
                 });
 
-            return { gesture: configure(), overlayGesture: configure() };
-        }, [expanded, distance, listAtTop, dragging]);
+            const horizontal = Gesture.Pan().runOnJS(true).enabled(canSwitch)
+                .activeOffsetX([-config.touchSlopForPanGesture, config.touchSlopForPanGesture])
+                .failOffsetY([-config.touchSlopForPanGesture, config.touchSlopForPanGesture])
+                .onEnd((event, success) => {
+                    const fling = Math.abs(event.velocityX) > config.minFlingVelocityX;
+                    if (success && (fling || Math.abs(event.translationX) >= config.touchSlopForPanGesture * 3)) {
+                        callbacks.current.onView?.((fling ? event.velocityX : event.translationX) > 0 ? "servers" : "dms");
+                    }
+                });
 
-        return { ...gestures, panelStyle: { transform: [{ translateY: translate }] },
+            return { gesture: Gesture.Race(configure(), horizontal), overlayGesture: configure() };
+        }, [expanded, distance, listAtTop, dragging, canSwitch]);
+
+        return { ...gestures, contentMounted: expanded || contentMounted, panelStyle: { transform: [{ translateY: translate }] },
             compactStyle: { opacity: translate.interpolate({ inputRange: [0, distance], outputRange: [0, 1], extrapolate: "clamp" }) },
             expandedStyle: { opacity: translate.interpolate({ inputRange: [0, distance], outputRange: [1, 0], extrapolate: "clamp" }) } };
     }

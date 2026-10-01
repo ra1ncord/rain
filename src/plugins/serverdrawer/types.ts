@@ -5,7 +5,7 @@ import type { Animated, LayoutRectangle, StyleProp, ViewProps, ViewStyle } from 
 export interface BadgeState { readonly mentionCount: number; readonly unread: boolean }
 
 export interface DrawerGuild extends BadgeState {
-    readonly kind: "guild"; readonly id: string; readonly name: string; readonly avatarUri?: string; readonly folderId?: string;
+    readonly kind: "guild"; readonly id: string; readonly name: string; readonly avatarUri?: string; readonly animatedAvatarUri?: string; readonly folderId?: string;
 }
 
 export interface DrawerFolder extends BadgeState {
@@ -21,7 +21,7 @@ export type DrawerView = "dms" | "servers";
 
 export interface ServerDrawerPreferences { readonly dmOrder: readonly string[]; readonly layout: DrawerLayout }
 
-export interface DirectMessage extends BadgeState { readonly kind?: undefined; readonly id: string; readonly name: string; readonly avatarUri?: string; }
+export interface DirectMessage extends BadgeState { readonly kind?: undefined; readonly id: string; readonly name: string; readonly avatarUri?: string; readonly animatedAvatarUri?: string; }
 
 export interface ServerDrawerSnapshot {
     readonly nodes: readonly DrawerNode[]; readonly directMessages: readonly DirectMessage[];
@@ -38,19 +38,19 @@ export interface ReorderState extends ReorderGeometry {
     mergeSince?: number; moved?: boolean; outside?: boolean; openMenu?: () => void;
 }
 
-export interface NativeGestureModule { Gesture: { Pan(): NativePanGesture }; GestureDetector: ComponentType<{ children: ReactNode; gesture: NativePanGesture }> }
+export interface NativeGestureModule { Gesture: { Pan(): NativePanGesture; Race(...gestures: NativePanGesture[]): { gestures: NativePanGesture[] } }; GestureDetector: ComponentType<{ children: ReactNode; gesture: NativePanGesture | { gestures: NativePanGesture[] } }> }
 
 export interface NativePanGesture {
     activateAfterLongPress(duration: number): this; shouldCancelWhenOutside(cancel: boolean): this; runOnJS(enabled: boolean): this;
-    activeOffsetY(offset: number): this; enabled(enabled: boolean): this;
-    failOffsetX(offset: readonly [number, number]): this; failOffsetY(offset: number): this;
+    activeOffsetX(offset: readonly [number, number]): this; activeOffsetY(offset: number): this; enabled(enabled: boolean): this;
+    failOffsetX(offset: readonly [number, number]): this; failOffsetY(offset: number | readonly [number, number]): this;
     onStart(callback: (event: NativePanEvent) => void): this; onUpdate(callback: (event: NativePanEvent) => void): this;
     onEnd(callback: (event: NativePanEvent, success: boolean) => void): this; onFinalize(callback: (event: NativePanEvent, success: boolean) => void): this;
 }
 
 export interface NativeGuildFolder { folderId?: string | number; folderName?: string; folderColor?: number; guildIds: string[] }
 
-export interface NativeUser { globalName?: string; username: string; getAvatarURL(guildId: undefined, size: number, animated: boolean): string }
+export interface NativeUser { avatar?: string; globalName?: string; username: string; getAvatarURL(guildId: undefined, size: number, animated: boolean): string }
 
 export interface ReadStore { getMentionCount(id: string): number; hasUnread(id: string): boolean }
 
@@ -78,10 +78,10 @@ export interface TabsProps<Value extends string> {
 export interface ItemProps {
     readonly item: DrawerItem; readonly layout?: DrawerLayout; readonly selectedId?: string;
     readonly dragging?: boolean; readonly merging?: boolean; readonly onPress?: () => void; readonly menu?: NativeMenuAnchor;
-    readonly compactSize?: number; readonly previewWidth?: number;
+    readonly compactSize?: number; readonly previewWidth?: number; readonly animate?: boolean;
 }
 
-export interface ArtworkProps { item: DrawerItem; size: number; badged?: boolean; compact?: boolean; selected?: boolean }
+export interface ArtworkProps { item: DrawerItem; size: number; badged?: boolean; compact?: boolean; selected?: boolean; animate?: boolean }
 
 export interface BadgeProps { state: BadgeState; compact?: boolean }
 
@@ -95,7 +95,7 @@ export interface ReorderGeometry { columns: number; columnStep: number; layout: 
 
 export interface DrawerState { expanded: boolean; view: DrawerView; filter: "all" | "unread"; query: string; folderId?: string; folderOverlayId?: string; }
 
-export interface NativePanEvent { absoluteX: number; absoluteY: number; translationY: number; velocityY: number }
+export interface NativePanEvent { absoluteX: number; absoluteY: number; translationX: number; velocityX: number; translationY: number; velocityY: number }
 
 export type NativePanel = ReactElement<{ children: [ReactNode, ReactElement<ViewProps>, ReactNode?] }>;
 

@@ -191,33 +191,84 @@ export function createController() {
         const state = badge(GuildReadStateStore, id);
 
         return [{ id, kind: "guild", name: guild.name, folderId,
-            avatarUri: guild.icon ? iconUtils.getGuildIconURL({ id, icon: guild.icon, size: 128, canAnimate: true }) : undefined,
+            avatarUri: guild.icon ? iconUtils.getGuildIconURL({ id, icon: guild.icon, size: 128, canAnimate: false }) : undefined,
+            animatedAvatarUri: guild.icon?.startsWith("a_") ? iconUtils.getGuildIconURL({ id, icon: guild.icon, size: 128, canAnimate: true }) : undefined,
             ...state, unread: state.unread || state.mentionCount > 0 }];
     };
 
+    const privateChannel = (id: string) => {
+        const channel = ChannelStore.getChannel(id);
+
+        return !channel || (channel.type !== 1 && channel.type !== 3) ? undefined : channel;
+    };
+
+    // The drawer subscribes to nine high-traffic stores, so the snapshot is re-evaluated on
+    // every dispatch any of them make. Fingerprint the state the dock actually displays and
+    // reuse the cached tree while it is unchanged, so useStateFromStores keeps seeing one
+    // reference and unrelated traffic stops re-rendering every dock item.
+    const userKey = (id: string) => {
+        const user = UserStore.getUser(id);
+
+        return user ? `${id}.${user.avatar ?? ""}.${user.globalName || user.username}` : id;
+    };
+
+    const guildKey = (id: string) => {
+        const guild = GuildStore.getGuild(id);
+        if (!guild?.name?.trim()) return "";
+        const state = badge(GuildReadStateStore, id);
+
+        return `${id}.${guild.name}.${guild.icon ?? ""}.${state.mentionCount}.${state.unread ? 1 : 0}`;
+    };
+
+    const snapshotKey = () => [
+        SelectedGuildStore.getGuildId() ?? "", SelectedChannelStore.getChannelId() ?? "",
+        ...SortedGuildStore.getGuildFolders().map((folder: t.NativeGuildFolder) =>
+            `${folder.folderId ?? ""}.${folder.folderName ?? ""}.${folder.folderColor ?? ""}.${folder.guildIds.map(guildKey).join(",")}`),
+        ...PrivateChannelSortStore.getPrivateChannelIds().map((id: string) => {
+            const channel = privateChannel(id);
+            if (!channel) return "";
+            const state = badge(ReadStateStore, id);
+
+            return `${id}.${channel.name ?? ""}.${channel.icon ?? ""}.${(channel.recipients ?? []).map(userKey).join(",")}.${state.mentionCount}.${state.unread ? 1 : 0}`;
+        }),
+    ].join("\u0000");
+
+    const buildSnapshot = (): t.ServerDrawerSnapshot => {
+        const nodes: t.DrawerNode[] = SortedGuildStore.getGuildFolders().flatMap((folder: t.NativeGuildFolder) => {
+            const id = folder.folderId == null ? undefined : String(folder.folderId);
+            const children = folder.guildIds.flatMap(guild => guildNode(guild, id));
+            if (id === undefined) return children;
+
+            return [{ id, kind: "folder", children, name: folder.folderName?.trim() || undefined, color: folder.folderColor,
+                mentionCount: children.reduce((total, guild) => total + guild.mentionCount, 0), unread: children.some(guild => guild.unread) }];
+        });
+
+        const directMessages: t.DirectMessage[] = PrivateChannelSortStore.getPrivateChannelIds().flatMap((id: string) => {
+            const channel = privateChannel(id);
+            if (!channel) return [];
+
+            const users: t.NativeUser[] = (channel.recipients ?? []).map((recipient: string) => UserStore.getUser(recipient)).filter((user: t.NativeUser | undefined) => user !== undefined);
+            const avatarUri = channel.type === 1 ? users[0]?.getAvatarURL?.(undefined, 128, false)
+                : channel.icon ? iconUtils.getChannelIconURL({ id, icon: channel.icon, size: 128 }) : undefined;
+
+            const animatedAvatarUri = channel.type === 1 && users[0]?.avatar?.startsWith("a_") ? users[0].getAvatarURL(undefined, 128, true) : undefined;
+
+            return [{ id, avatarUri, animatedAvatarUri, ...badge(ReadStateStore, id), name: channel.name || users.map(user => user.globalName || user.username).join(", ") || "Direct Message" }];
+        });
+
+        return { nodes, directMessages, selectedGuildId: SelectedGuildStore.getGuildId(), selectedPrivateChannelId: SelectedChannelStore.getChannelId() };
+    };
+
+    let cached: t.ServerDrawerSnapshot | undefined;
+    let cachedKey: string | undefined;
+
     return {
         snapshot(): t.ServerDrawerSnapshot {
-            const nodes: t.DrawerNode[] = SortedGuildStore.getGuildFolders().flatMap((folder: t.NativeGuildFolder) => {
-                const id = folder.folderId == null ? undefined : String(folder.folderId);
-                const children = folder.guildIds.flatMap(guild => guildNode(guild, id));
-                if (id === undefined) return children;
+            const key = snapshotKey();
+            if (cached && key === cachedKey) return cached;
+            cachedKey = key;
 
-                return [{ id, kind: "folder", children, name: folder.folderName?.trim() || undefined, color: folder.folderColor,
-                    mentionCount: children.reduce((total, guild) => total + guild.mentionCount, 0), unread: children.some(guild => guild.unread) }];
-            });
-
-            const directMessages: t.DirectMessage[] = PrivateChannelSortStore.getPrivateChannelIds().flatMap((id: string) => {
-                const channel = ChannelStore.getChannel(id);
-                if (!channel || (channel.type !== 1 && channel.type !== 3)) return [];
-
-                const users: t.NativeUser[] = (channel.recipients ?? []).map((recipient: string) => UserStore.getUser(recipient)).filter((user: t.NativeUser | undefined) => user !== undefined);
-                const avatarUri = channel.type === 1 ? users[0]?.getAvatarURL?.(undefined, 128, true)
-                    : channel.icon ? iconUtils.getChannelIconURL({ id, icon: channel.icon, size: 128 }) : undefined;
-
-                return [{ id, avatarUri, ...badge(ReadStateStore, id), name: channel.name || users.map(user => user.globalName || user.username).join(", ") || "Direct Message" }];
-            });
-
-            return { nodes, directMessages, selectedGuildId: SelectedGuildStore.getGuildId(), selectedPrivateChannelId: SelectedChannelStore.getChannelId() };
+            return cached = buildSnapshot();
         },
 
         // Native actions return void; false means the item or route is no longer available.
@@ -259,15 +310,21 @@ export function createGuildMenu(signal: AbortSignal, folder = false) {
     const getItems = folder ? findByProps("getGuildFolderMenuItems")?.getGuildFolderMenuItems : findByName("getGuildsBarGuildMenuItems");
     if (typeof getItems !== "function") throw new Error("ServerDrawer: native guild menu is unavailable");
 
+    const wrap = (item: t.MenuItem): t.MenuItem => ({
+        ...item,
+        async action() {
+            try { await item.action(); }
+            catch (error) { reportActionFailure("complete this server action", error); }
+        },
+    });
+
     return function GuildMenu({ guild, children }: t.GuildMenuProps) {
-        const items: t.MenuItem[] = FluxUtils.useStateFromStores([GuildStore, UserGuildSettingsStore],
-            () => getItems(guild.id).map((item: t.MenuItem) => ({
-                ...item,
-                async action() {
-                    try { await item.action(); }
-                    catch (error) { reportActionFailure("complete this server action", error); }
-                },
-            })), [guild.id]);
+        // The native builder allocates a fresh list on every call, so subscribe to its labels
+        // rather than the list itself: a primitive key keeps the wrapped items stable, which
+        // keeps both the menu and the abort listener below off the dispatch path.
+        const labels = FluxUtils.useStateFromStores([GuildStore, UserGuildSettingsStore],
+            () => getItems(guild.id).map((item: t.MenuItem) => item.label).join("\u0000"), [guild.id]);
+        const items: t.MenuItem[] = useMemo(() => getItems(guild.id).map(wrap), [guild.id, labels]);
         useEffect(() => {
             const close = () => {
                 if (contextMenu.ContextMenuStore.getState().menu?.items === items) contextMenu.hideContextMenu();
@@ -317,13 +374,13 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
             { bottom: compact ? -2 : -3, height: compact ? 13 : 14, right: compact ? -2 : -3, width: compact ? 13 : 14 }]} /> : null;
     }
 
-    function Artwork({ item, size, badged, compact, selected }: t.ArtworkProps) {
+    function Artwork({ item, size, badged, compact, selected, animate }: t.ArtworkProps) {
         const styles = useStyles();
         const background: string = useToken(semanticColors.BACKGROUND_BASE_LOWER);
         const foreground: string = useToken(semanticColors.TEXT_DEFAULT);
         const folderBackground: string = useToken(semanticColors.GUILD_FOLDER_BACKGROUND);
         const folder = item.kind === "folder";
-        const uri = folder ? undefined : item.avatarUri;
+        const uri = folder ? undefined : animate ? item.animatedAvatarUri ?? item.avatarUri : item.avatarUri;
         const radius = !item.kind ? size / 2 : size >= 44 ? 16 : folder ? 9 : Math.max(5, Math.round(size * 0.28));
         let fill = item.kind === "guild" ? rawColors.BRAND_500 : background;
         if (folder) fill = item.color === undefined ? folderBackground : `#${item.color.toString(16).padStart(6, "0")}`;
@@ -340,7 +397,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         </View>;
     }
 
-    function Item({ item, layout = "grid", selectedId, dragging, merging, onPress, menu, compactSize, previewWidth }: t.ItemProps) {
+    function Item({ item, layout = "grid", selectedId, dragging, merging, onPress, menu, compactSize, previewWidth, animate }: t.ItemProps) {
         const styles = useStyles();
         const foreground: string = useToken(semanticColors.TEXT_DEFAULT);
         const brand: string = useToken(semanticColors.TEXT_BRAND);
@@ -349,7 +406,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         const selected = !folder && item.id === selectedId;
         const label = item.name ?? (compactSize ? "Server folder" : "Folder");
         const accessibilityLabel = label + (item.mentionCount > 0 ? `, ${item.mentionCount} mentions` : item.unread ? ", unread" : "");
-        const artwork = <Artwork item={item} size={compactSize ?? ICON_SIZE} badged compact={!!compactSize} selected={!!compactSize && selected} />;
+        const artwork = <Artwork item={item} animate={animate} size={compactSize ?? ICON_SIZE} badged compact={!!compactSize} selected={!!compactSize && selected} />;
 
         if (compactSize) return <Pressable {...menu} accessibilityRole="button" onPress={onPress}
             accessibilityLabel={folder ? label : accessibilityLabel} accessibilityState={folder ? undefined : { selected }}
@@ -581,6 +638,14 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
 
         const [listAtTop, setListAtTop] = useState(true);
         const data = useDrawerData();
+        const [foreground, setForeground] = useState(Native.AppState.currentState === "active");
+
+        useEffect(() => {
+            const subscription = Native.AppState.addEventListener("change", state => setForeground(state === "active"));
+
+            return () => subscription.remove();
+        }, []);
+
         const { dockSpecs, drawerHeight, panelLeft, grid, columns, columnStep, previewWidth, previewTransform, columnOffset } =
             getDrawerGeometry(viewportWidth, viewportHeight - bottomInset - useSafeAreaInsets().top, data.layout);
 
@@ -591,7 +656,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
         const visible = filteredItems(view === "servers" ? drawerFolder?.children ?? data.nodes : data.directMessages, filter, query);
         const drag = useReorder(data.directMessages, previewTransform);
         const active = drag.reorder.current;
-        const resize = useDrawerMotion(expanded, dockSpecs.dockHeight - DOCK_REST_OFFSET, drawerHeight, listAtTop, !!active, setDrawerOpen);
+        const resize = useDrawerMotion(expanded, dockSpecs.dockHeight - DOCK_REST_OFFSET, drawerHeight, listAtTop, !!active, setDrawerOpen, folderOverlayId ? undefined : changeView);
 
         useEffect(() => {
             if (folderId && !drawerFolder) setUi({ folderId: undefined });
@@ -625,16 +690,17 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
             open("open this item", () => item.kind ? controller.selectGuild(item.id) : controller.selectPrivateChannel(item.id), expanded);
         };
 
-        const changeView = (next: t.DrawerView, open = false): void => {
+        function changeView(next: t.DrawerView, open = false): void {
             if (view === next && !open) return;
             drag.finish();
             setUi({ folderId: undefined, folderOverlayId: undefined, query: "", view: next, ...(open ? { filter: "all" } : {}) });
             if (open) setDrawerOpen(true);
-        };
+        }
 
         const renderItem = (item: t.DrawerItem, inFolder = false, compactSize?: number) => {
             const render = (menu?: t.NativeMenuAnchor) => {
-                const content = <Item item={item} menu={menu} compactSize={compactSize} layout={inFolder ? "grid" : data.layout}
+                const content = <Item item={item} menu={menu} animate={!compactSize && (expanded || !!folderOverlayId) && foreground}
+                    compactSize={compactSize} layout={inFolder ? "grid" : data.layout}
                     dragging={active?.source.id === item.id}
                     merging={!inFolder && active?.mergeSince !== undefined && active.items[active.target].id === item.id}
                     selectedId={item.kind ? data.selectedGuildId : data.selectedPrivateChannelId}
@@ -694,7 +760,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
                                     buttonSize={dockSpecs.itemSize} size={Math.max(10, Math.floor((dockSpecs.itemSize * 0.8 - 5) / 2)) * 2 + 5} />
                             </View>
                         </AnimatedView>
-                        <AnimatedView pointerEvents={expanded ? "auto" : "none"}
+                        {resize.contentMounted && <AnimatedView pointerEvents={expanded ? "auto" : "none"}
                             accessibilityElementsHidden={!expanded} importantForAccessibility={expanded ? "auto" : "no-hide-descendants"} style={[styles.expandedFace, resize.expandedStyle]}>
                             <AnimatedView style={[{ height: drawerHeight - 16 }, folderPageStyle]}>
                                 <View style={styles.header}>
@@ -730,7 +796,7 @@ export function createServerDrawerSurface(controller: ReturnType<typeof createCo
                                 }}>{renderItem(item)}</View>}
                                 scrollEventThrottle={16} scrollEnabled={!active} showsVerticalScrollIndicator={false} style={{ flex: 1 }} />
                             </AnimatedView>
-                        </AnimatedView>
+                        </AnimatedView>}
                     </View>
                 </AnimatedView></GestureDetector>
             </View>
