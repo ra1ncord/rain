@@ -319,12 +319,15 @@ export function createGuildMenu(signal: AbortSignal, folder = false) {
     });
 
     return function GuildMenu({ guild, children }: t.GuildMenuProps) {
+        // Discord stores folder IDs as numbers; guild snowflakes remain strings.
+        const id = folder ? Number(guild.id) : guild.id;
+
         // The native builder allocates a fresh list on every call, so subscribe to its labels
         // rather than the list itself: a primitive key keeps the wrapped items stable, which
         // keeps both the menu and the abort listener below off the dispatch path.
         const labels = FluxUtils.useStateFromStores([GuildStore, UserGuildSettingsStore],
-            () => getItems(guild.id).map((item: t.MenuItem) => item.label).join("\u0000"), [guild.id]);
-        const items: t.MenuItem[] = useMemo(() => getItems(guild.id).map(wrap), [guild.id, labels]);
+            () => getItems(id).map((item: t.MenuItem) => item.label).join("\u0000"), [guild.id]);
+        const items: t.MenuItem[] = useMemo(() => getItems(id).map(wrap), [guild.id, labels]);
         useEffect(() => {
             const close = () => {
                 if (contextMenu.ContextMenuStore.getState().menu?.items === items) contextMenu.hideContextMenu();
