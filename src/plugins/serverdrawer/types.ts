@@ -35,10 +35,10 @@ export type DrawerItem = DrawerNode | DirectMessage;
 export interface ReorderState extends ReorderGeometry {
     source: DrawerItem; items: readonly DrawerItem[];
     from: number; target: number; start: DragPoint; point: DragPoint;
-    mergeSince?: number; moved?: boolean; outside?: boolean; openMenu?: () => void;
+    mergeSince?: number; mergeReady?: boolean; moved?: boolean; outside?: boolean; openMenu?: () => void;
 }
 
-export interface NativeGestureModule { Gesture: { Pan(): NativePanGesture; Race(...gestures: NativePanGesture[]): { gestures: NativePanGesture[] } }; GestureDetector: ComponentType<{ children: ReactNode; gesture: NativePanGesture | { gestures: NativePanGesture[] } }> }
+export interface NativeGestureModule { Gesture: { Pan(): NativePanGesture; }; GestureDetector: ComponentType<{ children: ReactNode; gesture: NativePanGesture }> }
 
 export interface NativePanGesture {
     activateAfterLongPress(duration: number): this; shouldCancelWhenOutside(cancel: boolean): this; runOnJS(enabled: boolean): this;
@@ -67,7 +67,8 @@ export type NativeMenuAnchor = Parameters<ComponentProps<typeof ContextMenu>["ch
 export interface GuildMenuProps { guild: DrawerNode; children(props: NativeMenuAnchor): ReactNode }
 
 export interface DragTargetProps {
-    readonly children: ReactNode; readonly offset?: number;
+    readonly children: ReactNode; readonly offset?: DragPoint;
+    readonly preview: Record<"x" | "y" | "scale", Animated.Value>;
     onCancel(): void; onDrop(point: DragPoint): void; onMove(point: DragPoint): void; onStart(point: DragPoint): void;
 }
 
@@ -93,7 +94,7 @@ export interface IconProps { name: string; color: string; size?: number; label?:
 
 export interface ReorderGeometry { columns: number; columnStep: number; layout: DrawerLayout; rowStep: number }
 
-export interface DrawerState { expanded: boolean; view: DrawerView; filter: "all" | "unread"; query: string; folderId?: string; folderOverlayId?: string; }
+export interface DrawerState { expanded: boolean; view: DrawerView; filter: "all" | "unread"; query: string; folderId?: string; retainedFolderId?: string; folderOverlayId?: string; }
 
 export interface NativePanEvent { absoluteX: number; absoluteY: number; translationX: number; velocityX: number; translationY: number; velocityY: number }
 
@@ -104,6 +105,8 @@ export interface FolderOverlayProps {
     renderItem(guild: DrawerGuild): ReactNode; gesture: NativePanGesture; closing: boolean;
     backdropStyle: Animated.WithAnimatedObject<ViewStyle>; panelStyle: Animated.WithAnimatedObject<ViewStyle>;
 }
+
+export interface MotionSpring { mass: number; stiffness: number; damping: number }
 
 export interface DrawerAccessibilityStore { readonly useReducedMotion: boolean }
 
@@ -122,4 +125,11 @@ export interface PanelAnimations {
 export interface DiscordPanelsConfig {
     DEFAULT_PANELS_ANIMATION_CONFIG: PanelAnimations; ANDROID_PANELS_ANIMATION_CONFIG: PanelAnimations;
     isTimingConfig(config: PanelAnimation): config is PanelTiming;
+}
+
+export interface DrawerCellProps {
+    item: DrawerItem; inFolder: boolean; compactSize?: number; page: DrawerView; items: readonly DrawerItem[];
+    animate: boolean; expanded: boolean; layout: DrawerLayout; width: number; selected: boolean;
+    dragging: boolean; merging: boolean; offsetX?: number; offsetY?: number;
+    render: import("react").RefObject<(props: DrawerCellProps) => ReactNode>;
 }
