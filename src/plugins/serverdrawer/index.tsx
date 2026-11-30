@@ -4,7 +4,7 @@ import { showToast } from "@api/ui/toasts";
 import { logger } from "@lib/utils/logger";
 import { findByName, findByProps, findByTypeName } from "@metro";
 import { definePlugin } from "@plugins";
-import { computeGuildDockSpecs, createController, createServerDrawerSurface, DOCK_REST_OFFSET } from "@plugins/serverdrawer/surface";
+import { computeGuildDockSpecs, createController, createServerDrawerSurface, DOCK_REST_OFFSET, FLOATING_YOU_BAR } from "@plugins/serverdrawer/surface";
 import { Contributors, Developers } from "@rain/Developers";
 import React from "react";
 import * as Native from "react-native";
@@ -41,7 +41,7 @@ export default definePlugin({
             const height = useInset();
             const active = useActive();
 
-            return active ? <Native.View pointerEvents="none" style={{ position: "absolute", bottom: 0, left: 0, right: 0,
+            return active && !FLOATING_YOU_BAR ? <Native.View pointerEvents="none" style={{ position: "absolute", bottom: 0, left: 0, right: 0,
                 height, overflow: "hidden" }}>{element}</Native.View> : element;
         }
 
@@ -66,6 +66,8 @@ export default definePlugin({
                     if (typeof shade?.type !== "function") throw new Error("ServerDrawer: native YouBar shade is unavailable");
                     const channelWidth = findByName("useChannelListWidth", false);
                     if (typeof channelWidth?.default !== "function") throw new Error("ServerDrawer: native channel width is unavailable");
+                    const chatLayout = findByProps("getChatLayout");
+                    if (typeof chatLayout?.getChatLayout !== "function") throw new Error("ServerDrawer: native chat layout is unavailable");
                     const { DM_WIDTH } = findByProps("DM_WIDTH");
                     const surface = createServerDrawerSurface(createController(), abort.signal);
                     useInset = () => {
@@ -75,8 +77,8 @@ export default definePlugin({
                     };
                     unpatch.push(after("type", shade, (_args, element) => <YouBarBackdrop element={element} />));
 
-                    // The channel panel now occupies the space reserved for the native server rail.
-                    unpatch.push(after("default", channelWidth, (_args, width: number) => width + DM_WIDTH));
+                    unpatch.push(after("default", channelWidth, (_args, width: number) =>
+                        chatLayout.getChatLayout().isChatBesideChannelList ? width : width + DM_WIDTH));
                     DrawerSurface = surface;
                 }
             } catch (error) {
